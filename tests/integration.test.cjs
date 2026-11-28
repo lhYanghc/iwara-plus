@@ -7,7 +7,8 @@ const markup = `<div class="content"><div class="container-fluid"><div class="co
 <div class="page-video__player"><video></video><div class="vjs-control-bar"><div class="vjs-progress-control"></div><button class="vjs-fullscreen-control"></button></div><li class="vjs-menu-item resolution-Source"></li></div>
 <div class="page-video__details"><h1 class="text--h1"></h1><div class="page-video__byline"><span class="username" title="Alice"></span></div><div class="page-video__byline__actions"><button id="follow"><i class="fa-check"></i></button></div><div class="page-video__actions"><button id="like"><i class="fa-heart"></i></button></div><div class="stats"><div class="stats__number"><i class="fa-heart"></i><span id="likes-count">428</span></div><div class="stats__number"><i class="fa-eye"></i>6,744</div></div><a href="https://files.iwara.tv/example.mp4">Source</a></div>
 </div></div></div>`;
-async function setup({ fail = false, saved, deferred = false, url = 'https://www.iwara.tv/video/first/title' } = {}) {
+async function setup({ fail = false, saved, deferred = false, createdAt = '2024-06-15T12:00:00Z',
+  url = 'https://www.iwara.tv/video/first/title' } = {}) {
   const dom = new JSDOM(markup, { url, runScripts: 'outside-only' });
   const w = dom.window;
   w.localStorage.setItem('locale', 'zh');
@@ -19,7 +20,7 @@ async function setup({ fail = false, saved, deferred = false, url = 'https://www
   w.GM_getValue = (_, fallback) => saved || { theatre: false };
   w.GM_setValue = (_, value) => { counts.saved = value; };
   w.GM_setClipboard = text => { counts.copied = text; };
-  w.fetch = () => deferred ? new Promise(() => {}) : fail ? Promise.reject(new Error('offline')) : Promise.resolve({ ok: true, json: async () => ({ createdAt: '2024-06-15T12:00:00Z' }) });
+  w.fetch = () => deferred ? new Promise(() => {}) : fail ? Promise.reject(new Error('offline')) : Promise.resolve({ ok: true, json: async () => ({ createdAt }) });
   w.eval(script);
   await tick();
   const click = async label => {
@@ -204,6 +205,85 @@ test('statistics arriving after the action row moved are also aligned and restor
     w.dispatchEvent(new w.Event('pagehide'));
     assert.equal(late.parentNode.className, 'page-video__details');
   } finally { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); }
+});
+test('replacing actions and stats in the same details container retires old buttons', async () => {
+  const { dom, w, counts, click } = await setup();
+  try {
+    const d = w.document;
+    const old = d.querySelector('.page-video__actions');
+    const oldStats = d.querySelector('.stats');
+    d.querySelector('.page-video__details').parentElement.classList.add('page-video__bottom');
+    d.querySelector('.page-video__details').insertAdjacentHTML('beforeend',
+      '<div class="page-video__actions"><button id="like"><i class="fa-heart"></i></button></div>');
+    const replacementStats = oldStats.cloneNode(true);
+    replacementStats.classList.remove('iwp-native-stats');
+    d.querySelector('.page-video__details .page-video__actions').append(replacementStats);
+    const replacement = d.querySelector('.page-video__details #like');
+    let likes = 0;
+    replacement.onclick = () => likes++;
+    await click('复制＋喜欢＋关注＋下载');
+    assert.equal(likes, 1);
+    assert.equal(counts.like, 0);
+    assert.equal(counts.download, 1);
+    assert.equal(old.isConnected, false);
+    assert.equal(oldStats.isConnected, false);
+    assert.equal(d.querySelectorAll('.page-video__actions').length, 1);
+    assert.equal(d.querySelectorAll('.stats').length, 1);
+    assert.equal(replacementStats.parentElement.id, 'iwp-video-data');
+    assert.deepEqual([...d.querySelector('.iwp-native-actions').children].map(node => node.id), ['like', 'iwp-video-data']);
+  } finally { w.dispatchEvent(new w.Event('pagehide')); dom.window.close(); }
+});
+test('playlist controls ignore late responses after sidebar removal and bind to its replacement', async () => {
+  const { dom, w } = await setup({ url: 'https://www.iwara.tv/video/first?playlist=list' });
+  try {
+    const d = w.document;
+    const player = d.querySelector('.page-video__player');
+    const surface = d.createElement('div');
+    surface.className = 'videoPlayer';
+    surface.append(...player.childNodes);
+    player.append(surface);
+    let resolveOld, oldSignal, calls = 0;
+    const data = { ok: true, json: async () => ({
+      page: 0, limit: 2, count: 2, results: [{ id: 'first', title: 'One' }, { id: 'next', title: 'Two' }],
+    }) };
+    w.fetch = (_, { signal }) => calls++ === 0
+      ? new Promise(resolve => { oldSignal = signal; resolveOld = resolve; })
+      : Promise.resolve(data);
+    const sidebar = d.createElement('div');
+    sidebar.className = 'playlist';
+    sidebar.innerHTML = '<div class="playlist__header"></div><div class="playlist__items"></div>';
+    player.append(sidebar);
+    await tick();
+    assert.equal(calls, 1);
+    sidebar.remove();
+    await tick();
+    assert.equal(oldSignal.aborted, true);
+    assert.equal(d.querySelector('.iwp-queue-toggle, .iwp-queue-nav'), null);
+    resolveOld(data);
+    await tick();
+    assert.equal(d.querySelector('.iwp-queue-toggle, .iwp-queue-nav'), null);
+    w.sessionStorage.setItem('iwp-order:list', '1');
+    player.append(sidebar);
+    await tick();
+    await tick();
+    assert.equal(calls, 2);
+    assert.ok(d.querySelector('.iwp-queue-nav a:first-child[href]'));
+    assert.equal(d.querySelector('.iwp-queue-nav a:last-child').getAttribute('aria-disabled'), 'true');
+    let ended = 0;
+    const video = d.querySelector('video');
+    video.addEventListener('ended', () => ended++);
+    video.dispatchEvent(new w.Event('ended'));
+    assert.equal(ended, 1);
+  } finally { w.dispatchEvent(new w.Event('pagehide')); dom.window.close(); }
+});
+test('empty and invalid upload dates disable only dated filenames', async () => {
+  for (const createdAt of [null, '', 'unknown']) {
+    const { dom, w } = await setup({ createdAt });
+    try {
+      const options = [...w.document.querySelectorAll('#iwp-extras option')];
+      assert.deepEqual(options.map(option => option.disabled), [false, true, true, true, true]);
+    } finally { w.dispatchEvent(new w.Event('pagehide')); dom.window.close(); }
+  }
 });
 test('missing Source prevents partial one-click actions', async () => {
   const { dom, w, counts, click } = await setup();

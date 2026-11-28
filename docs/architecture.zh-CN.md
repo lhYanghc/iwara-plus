@@ -8,7 +8,7 @@
 
 ```mermaid
 ---
-title: Iwara Plus v1.1.0 运行结构
+title: Iwara Plus v1.1.1 运行结构
 ---
 classDiagram
     direction TB
@@ -73,7 +73,7 @@ classDiagram
 
 ```mermaid
 ---
-title: Iwara Plus v1.1.0 视频页生命周期
+title: Iwara Plus v1.1.1 视频页生命周期
 ---
 sequenceDiagram
     participant B as 浏览器与 Iwara 页面
@@ -109,7 +109,7 @@ sequenceDiagram
 
 ```mermaid
 ---
-title: Iwara Plus v1.1.0 起播保护
+title: Iwara Plus v1.1.1 起播保护
 ---
 stateDiagram-v2
     state "等待用户起播" as Guarded
@@ -130,7 +130,7 @@ stateDiagram-v2
 
 ```mermaid
 ---
-title: Iwara Plus v1.1.0 工具栏一键操作
+title: Iwara Plus v1.1.1 工具栏一键操作
 ---
 sequenceDiagram
     actor U as 用户
@@ -160,7 +160,7 @@ sequenceDiagram
 
 ```mermaid
 ---
-title: Iwara Plus v1.1.0 播放列表导航
+title: Iwara Plus v1.1.1 播放列表导航
 ---
 sequenceDiagram
     participant C as 播放列表控件
@@ -196,7 +196,7 @@ sequenceDiagram
 
 ```mermaid
 ---
-title: Iwara Plus v1.1.0 全屏控件显示
+title: Iwara Plus v1.1.1 全屏控件显示
 ---
 sequenceDiagram
     participant B as 浏览器

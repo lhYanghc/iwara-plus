@@ -8,7 +8,7 @@ The boxes group functions in the userscript by responsibility. The script holds 
 
 ```mermaid
 ---
-title: Iwara Plus v1.1.0 Runtime structure
+title: Iwara Plus v1.1.1 Runtime structure
 ---
 classDiagram
     direction TB
@@ -73,7 +73,7 @@ A change of video, playlist, details node or player container can trigger a remo
 
 ```mermaid
 ---
-title: Iwara Plus v1.1.0 Video page lifecycle
+title: Iwara Plus v1.1.1 Video page lifecycle
 ---
 sequenceDiagram
     participant B as Browser and Iwara page
@@ -109,7 +109,7 @@ A surface click focuses the player. After 500 ms it toggles playback if the vide
 
 ```mermaid
 ---
-title: Iwara Plus v1.1.0 Playback startup guard
+title: Iwara Plus v1.1.1 Playback startup guard
 ---
 stateDiagram-v2
     state "Waiting for user playback" as Guarded
@@ -130,7 +130,7 @@ The toolbar also supports copying a filename, downloading the source and opening
 
 ```mermaid
 ---
-title: Iwara Plus v1.1.0 Combined toolbar action
+title: Iwara Plus v1.1.1 Combined toolbar action
 ---
 sequenceDiagram
     actor U as Viewer
@@ -160,7 +160,7 @@ Playlist pages are cached per video context. Reverse and random modes wait for p
 
 ```mermaid
 ---
-title: Iwara Plus v1.1.0 Playlist navigation
+title: Iwara Plus v1.1.1 Playlist navigation
 ---
 sequenceDiagram
     participant C as Playlist controls
@@ -196,7 +196,7 @@ Web fullscreen fills the browser viewport. The switch and Esc exit web fullscree
 
 ```mermaid
 ---
-title: Iwara Plus v1.1.0 Fullscreen control visibility
+title: Iwara Plus v1.1.1 Fullscreen control visibility
 ---
 sequenceDiagram
     participant B as Browser

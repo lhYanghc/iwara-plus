@@ -20,7 +20,7 @@ You can also import `iwara-plus.user.js` as a local file, or paste its full cont
 ## Features
 
 - **Responsive theatre mode:** enabled by default, remembers your preference, follows the available content width, and adapts when the left navigation opens or the window narrows. The original details and right sidebar remain below the player.
-- **Web fullscreen:** fills the browser viewport and shows playback and buffering progress when the controls are hidden. Use the switch or **Esc** to exit. The playlist sidebar can be toggled, and switching videos within the same playlist keeps web fullscreen active.
+- **Web fullscreen:** fills the browser viewport and shows playback and buffering progress when the controls are hidden. Use the switch or focus the player and press **G** to toggle it. **Esc** exits. The playlist sidebar can be toggled, and switching videos within the same playlist keeps web fullscreen active.
 - **Native site styling:** original action buttons, light/dark theme support, and an Iwara icon in the userscript manager. A recognized active Like button turns red and returns to its normal style when unliked.
 - **A compact, collapsible panel:** starts closed on each video. Tools unfold downwards with a scroll-like reveal; the divider and centered chevron move with the lower edge. The chevron flips vertically after most of the reveal finishes. Reduced-motion preferences are respected.
 - **Five filename choices:** each option shows the actual name that will be copied, based on the current title, author, and upload date, with Windows-invalid characters removed. There is no duplicate filename outside the selector.

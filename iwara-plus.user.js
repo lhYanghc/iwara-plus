@@ -3,7 +3,7 @@
 // @name:zh-CN   Iwara Plus — 增强与影院融合版
 // @name:ja      Iwara Plus — 拡張機能とシアターモード
 // @namespace    iwara-plus
-// @version      1.1.0
+// @version      1.1.1
 // @author       lhYanghc
 // @homepageURL  https://github.com/lhYanghc/iwara-plus
 // @supportURL   https://github.com/lhYanghc/iwara-plus/issues
@@ -274,7 +274,13 @@
   `;
 
   let current = null;
-  let webPlaylist = null;
+  let webLayout = null;
+  const webResumeKey = 'iwp-web-fullscreen-resume';
+  let webResume;
+  try {
+    webResume = JSON.parse(sessionStorage.getItem(webResumeKey));
+    sessionStorage.removeItem(webResumeKey);
+  } catch {}
   let queued = false;
   let suspended = false;
   const videoId = () => location.pathname.match(/^\/video\/([^/]+)/)?.[1] || null;
@@ -389,7 +395,8 @@
     if (!title) throw new Error('作品标题尚未加载');
     if (!author && ['name', 'date3', 'date4'].includes(type)) throw new Error('作者尚未加载');
     if (type === 'name') return sanitize(`${author} - ${title}`);
-    const date = new Date(ctx.meta?.createdAt);
+    const createdAt = ctx.meta?.createdAt;
+    const date = new Date(Number.isFinite(createdAt) || (typeof createdAt === 'string' && createdAt.trim()) ? createdAt : NaN);
     if (Number.isNaN(date.getTime())) throw new Error('上传日期尚未加载，请稍后重试');
     const short = String(date.getFullYear()).slice(-2) + String(date.getMonth() + 1).padStart(2, '0') + String(date.getDate()).padStart(2, '0');
     const long = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
@@ -426,6 +433,13 @@
   }
   function restore(ctx) {
     if (ctx.anchor?.parentNode && ctx.player.isConnected) ctx.anchor.after(ctx.player);
+    if (ctx.stage?.isConnected) {
+      const replacement = $(':scope > .page-video__player', ctx.stage);
+      if (replacement && replacement !== ctx.player) {
+        if (ctx.anchor?.parentNode) ctx.anchor.after(replacement);
+        else ctx.stage.before(replacement);
+      }
+    }
     ctx.player.classList.remove('iwp-theatre');
     ctx.main?.classList.remove('iwp-theatre-container');
     ctx.main?.style.removeProperty('--iwp-details-max-width');
@@ -462,6 +476,7 @@
     if (ctx.control) localize(ctx.control, 'title', settings.theatre ? '退出影院模式' : '进入影院模式');
   }
   function toggle(ctx) {
+    if (ctx.webFullscreen || document.fullscreenElement) return;
     settings.theatre = !settings.theatre;
     save();
     theatre(ctx);
@@ -506,9 +521,12 @@
   function setWebFullscreen(ctx, active) {
     if (active === Boolean(ctx.webFullscreen)) return;
     if (active) {
-      ctx.webScroll = webPlaylist?.id === ctx.playlist ? webPlaylist.scroll : { left: scrollX, top: scrollY, behavior: 'instant' };
-      if (ctx.playlist) webPlaylist = { id: ctx.playlist, scroll: ctx.webScroll };
-    } else webPlaylist = null;
+      ctx.webScroll = webLayout?.scroll || { left: scrollX, top: scrollY, behavior: 'instant' };
+      webLayout = { video: ctx.id, playlist: ctx.playlist, scroll: ctx.webScroll };
+    } else {
+      webLayout = null;
+      try { sessionStorage.removeItem(webResumeKey); } catch {}
+    }
     ctx.webFullscreen = active;
     ctx.player.classList.toggle('iwp-web-fullscreen', active);
     ctx.webControl.setAttribute('aria-pressed', String(active));
@@ -532,7 +550,7 @@
   }
   function createWebFullscreen(ctx) {
     const button = element('button', '', { type: 'button', class: 'vjs-control vjs-button iwp-web-fullscreen-toggle',
-      title: '网页全屏', 'aria-label': '网页全屏', 'aria-pressed': 'false' });
+      title: '网页全屏', 'aria-label': '网页全屏', 'aria-pressed': 'false', 'aria-keyshortcuts': 'G' });
     button.innerHTML = screenModeIcon(
       'M4.25 10.75V8.25h3.5 M16.25 8.25h3.5v2.5 M4.25 13.25v2.5h3.5 M16.25 15.75h3.5v-2.5',
       'M4.25 10.75h3.5v-2.5 M16.25 8.25v2.5h3.5 M4.25 13.25h3.5v2.5 M16.25 15.75v-2.5h3.5',
@@ -560,8 +578,18 @@
       if (focused === document.body || ctx.player.contains(focused)) focusPlayback(ctx.video);
     }, { signal: ctx.abort.signal });
   }
-  function downloadLink() {
-    return all('#iwp-toolbar a, .page-video__bottom a, .page-video__details a, .dropdown__content a').find(a => /^source(?:\b|$)/i.test(a.textContent.trim()) && /^https?:/.test(a.href));
+  function downloadLink(ctx) {
+    if (ctx.id !== videoId() || !ctx.details.isConnected || $('.page-video__details') !== ctx.details) return;
+    syncNativeActions(ctx);
+    const scopes = new Set([ctx.toolbar, ctx.details]);
+    const bottom = ctx.details.closest('.page-video__bottom');
+    if (bottom) scopes.add(bottom);
+    for (const anchor of ctx.nativeActions.values()) {
+      const footer = anchor.parentElement?.closest('.page-video__bottom') || anchor.parentElement;
+      if (footer && footer !== document.body && footer !== document.documentElement) scopes.add(footer);
+    }
+    const links = [...scopes].flatMap(scope => all('a', scope));
+    return links.find(a => /^source(?:\b|$)/i.test(a.textContent.trim()) && /^https?:/.test(a.href));
   }
   function positiveButton(root, kind) {
     if (!root) return null;
@@ -571,6 +599,23 @@
       if ($('.fa-heart-crack, .fa-user-check', b)) return false;
       return kind === 'like' ? Boolean($('.fa-heart', b)) : Boolean($('.fa-check, .fa-user-plus, .fa-heart', b)) && !/unfollow|取消关注|已关注|フォロー解除|フォロー中/i.test(b.textContent);
     });
+  }
+  const volumeDimensions = new WeakMap();
+  function syncVolumeDisplay(video, bar) {
+    const slider = bar && video?.closest('.video-js')?.contains(bar) && $('.vjs-volume-bar', bar);
+    const level = slider && $('.vjs-volume-level', slider);
+    if (!level) return;
+    // The slider can mount after the site has already restored the media volume.
+    const percent = video.muted ? 0 : video.volume * 100;
+    const dimension = slider.classList.contains('vjs-slider-vertical') ? 'height' : 'width';
+    const previous = volumeDimensions.get(level);
+    if (previous && previous !== dimension) level.style.removeProperty(previous);
+    volumeDimensions.set(level, dimension);
+    const fill = Number(percent.toFixed(2));
+    if (level.style[dimension] !== fill + '%') level.style[dimension] = fill + '%';
+    const value = String(Math.round(percent));
+    if (slider.getAttribute('aria-valuenow') !== value) slider.setAttribute('aria-valuenow', value);
+    if (slider.getAttribute('aria-valuetext') !== value + '%') slider.setAttribute('aria-valuetext', value + '%');
   }
   function attachVideo(ctx, video) {
     ctx.videoCleanup?.();
@@ -605,6 +650,7 @@
     video.addEventListener('loadedmetadata', reset);
     video.addEventListener('seeking', reset);
     video.addEventListener('ratechange', reset);
+    video.addEventListener('volumechange', schedule);
     update();
     if (video.requestVideoFrameCallback) handle = video.requestVideoFrameCallback(frame);
     ctx.videoCleanup = () => {
@@ -612,13 +658,16 @@
       video.removeEventListener('loadedmetadata', reset);
       video.removeEventListener('seeking', reset);
       video.removeEventListener('ratechange', reset);
+      video.removeEventListener('volumechange', schedule);
     };
   }
   function playlistPage(ctx, page, pages = ctx.pages) {
+    if (pages !== ctx.pages || !ctx.queueAbort || ctx.queueAbort.signal.aborted)
+      return Promise.reject(new DOMException('Playlist context changed', 'AbortError'));
     if (!pages.has(page)) {
       const url = new URL('https://api.iwara.tv/playlist/' + encodeURIComponent(ctx.playlist));
       url.searchParams.set('page', page);
-      pages.set(page, fetch(url, { signal: ctx.abort.signal, cache: 'no-store' }).then(async response => {
+      pages.set(page, fetch(url, { signal: ctx.queueAbort.signal, cache: 'no-store' }).then(async response => {
         if (!response.ok) throw new Error('Playlist unavailable');
         const data = await response.json();
         if (data.page !== page || !Array.isArray(data.results) || !(data.limit > 0)) throw new Error('Invalid playlist page');
@@ -709,12 +758,26 @@
       history.pushState(state, '', link.href);
       event.preventDefault();
       window.dispatchEvent(new PopStateEvent('popstate', { state }));
+    } else {
+      rememberWebNavigation(ctx, link);
     }
+  }
+  function rememberWebNavigation(ctx, link) {
+    if (!ctx.webFullscreen || link.origin !== location.origin ||
+        new URLSearchParams(link.search).get('playlist') !== ctx.playlist) return;
+    const video = link.pathname.match(/^\/video\/([^/]+)/)?.[1];
+    if (!video || video === ctx.id) return;
+    try {
+      sessionStorage.setItem(webResumeKey, JSON.stringify({
+        video, playlist: ctx.playlist, scroll: ctx.webScroll, expires: Date.now() + 15000,
+      }));
+    } catch {}
   }
   async function playRandomVideo(ctx, button) {
     let source = ctx.randomSource;
     if (!source || source.count < 2 || ctx.randomPending || button.disabled) return;
-    ctx.randomPending = true;
+    const pending = {};
+    ctx.randomPending = pending;
     try {
       while (current === ctx && button.isConnected && ctx.orderMode === 2) {
         const pages = ctx.pages;
@@ -740,7 +803,7 @@
     } catch (error) {
       if (!ctx.abort.signal.aborted) console.debug('[Iwara Plus]', error);
     } finally {
-      ctx.randomPending = false;
+      if (ctx.randomPending === pending) ctx.randomPending = null;
     }
   }
   function playlistRow(ctx, video) {
@@ -927,17 +990,38 @@
     const panel = ctx.fullscreenPanel;
     if (!panel) return;
     const anchor = ctx.panelAnchor;
-    if (anchor.parentNode) anchor.replaceWith(panel);
+    const replacement = all('.playlist', ctx.player).some(node => node !== panel);
+    if (anchor.parentNode && panel.isConnected && !replacement) anchor.replaceWith(panel);
     else panel.remove();
+    anchor.remove();
     ctx.panelAnchor = null;
     panel.classList.remove('iwp-fullscreen-list');
     ctx.fullscreenPanel = null;
   }
+  function disposePlaylist(ctx) {
+    if (!ctx.queueAbort) return;
+    ctx.queueAbort.abort();
+    ctx.clearQueueList?.();
+    ctx.edgeObserver?.disconnect();
+    clearFullscreenList(ctx);
+    for (const node of [ctx.queueNav, ctx.queueToggle, ctx.orderButton, ctx.queueStatus, ctx.queuePosition]) node?.remove();
+    ctx.queueAbort = ctx.clearQueueList = ctx.edgeObserver = ctx.queueList = ctx.queuePanel = ctx.edgeSurface = ctx.edgePanel = null;
+    ctx.queueNav = ctx.queueToggle = ctx.orderButton = ctx.queueStatus = ctx.queuePosition = ctx.updateQueuePlayback = null;
+    ctx.pages = ctx.queueLookup = ctx.pendingStep = ctx.randomSource = ctx.randomPending = null;
+    ctx.currentPage = ctx.pageHint = ctx.positionText = undefined;
+    ctx.orderReady = ctx.deferredLookup = false;
+    ctx.queueRetry = 0;
+  }
   function playlistControls(ctx, bar) {
-    const panel = $('.playlist', ctx.player);
+    const panels = all('.playlist', ctx.player);
+    const panel = panels.find(node => node !== ctx.fullscreenPanel) || panels[0];
     const surface = $('.videoPlayer', ctx.player);
+    if (ctx.queuePanel !== panel || (ctx.edgeSurface && ctx.edgeSurface !== surface)) disposePlaylist(ctx);
     if (!panel || !surface) return;
     if (!ctx.orderButton) {
+      ctx.queuePanel = panel;
+      ctx.queueAbort = new AbortController();
+      const { signal } = ctx.queueAbort;
       ctx.pages = new Map();
       ctx.knownPages = new Map();
       ctx.orderKey = 'iwp-order:' + ctx.playlist;
@@ -969,12 +1053,19 @@
       ctx.orderButton = button;
       ctx.player.addEventListener('play', event => {
         if (event.target === ctx.video) ctx.pendingStep = null;
-      }, { capture: true, signal: ctx.abort.signal });
+      }, { capture: true, signal });
       window.addEventListener('ended', event => {
-        if (!ctx.orderMode || event.target !== ctx.video || ctx.id !== videoId()) return;
+        if (!panel.isConnected || !ctx.orderMode || event.target !== ctx.video || ctx.id !== videoId()) return;
+        if (ctx.orderReady && ctx.queueNav?.children[1]?.getAttribute('aria-disabled') !== 'false') return;
         event.stopPropagation();
         requestPlaylistStep(ctx, 1);
-      }, { capture: true, signal: ctx.abort.signal });
+      }, { capture: true, signal });
+      panel.addEventListener('click', event => {
+        if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const link = event.target.closest?.('a[href]');
+        if (link && !link.closest('.iwp-queue-item') && (!link.target || link.target === '_self') && !link.hasAttribute('download'))
+          rememberWebNavigation(ctx, link);
+      }, { capture: true, signal });
     }
     const header = $('.playlist__header', panel);
     if (header && ctx.orderButton.parentNode !== header) header.append(ctx.orderButton);
@@ -1029,7 +1120,7 @@
         else if (!wasPlaying && playing) toggle.classList.remove('iwp-near-edge');
         else leaveEdge();
       };
-      ctx.abort.signal.addEventListener('abort', () => clearTimeout(hideTimer), { once: true });
+      ctx.queueAbort.signal.addEventListener('abort', () => clearTimeout(hideTimer), { once: true });
       refresh();
       ctx.queueToggle = toggle;
     }
@@ -1158,15 +1249,46 @@
       });
     }
   }
-  function enhance(ctx) {
-    refreshNames(ctx);
+  function nativeActionPlacement(ctx) {
+    let anchoredScope;
+    for (let scope = ctx.details; scope; scope = scope.parentElement) {
+      if (all('.page-video__details', scope).some(details => details !== ctx.details)) break;
+      const replacement = all('.page-video__actions', scope).find(row => !ctx.toolbar.contains(row));
+      if (replacement) return { scope, replacement };
+      if (!anchoredScope && [...ctx.nativeActions.values()].some(anchor => scope.contains(anchor))) anchoredScope = scope;
+      if (scope === document.body) break;
+    }
+    return { scope: anchoredScope || ctx.details };
+  }
+  function syncNativeActions(ctx) {
     // Move the existing action row, preserving its site event handlers. Keep the
     // details and the right sidebar in their original grid columns.
-    const actions = $('.page-video__actions');
+    const { scope, replacement } = nativeActionPlacement(ctx);
+    for (const [row, anchor] of ctx.nativeActions) {
+      if (!replacement && scope.contains(anchor) && ctx.toolbar.contains(row)) continue;
+      if (row.contains(ctx.data)) ctx.toolbar.append(ctx.data);
+      row.remove();
+      anchor.remove();
+      ctx.nativeActions.delete(row);
+    }
+    const actions = replacement || $('.page-video__actions', ctx.toolbar);
+    for (const [stats, anchor] of ctx.nativeStats) {
+      if ((scope.contains(anchor) || actions?.contains(anchor)) && ctx.data.contains(stats)) continue;
+      stats.remove();
+      anchor.remove();
+      ctx.nativeStats.delete(stats);
+    }
     if (actions) {
       const originalParent = ctx.nativeActions.get(actions)?.parentElement || actions.parentElement;
-      const stats = all('.stats:not(.iwp-native-stats)', originalParent).find(node => $('.stats__number', node) && $('.fa-heart', node) && $('.fa-eye', node));
-      if (stats && !actions.contains(stats)) {
+      const selector = '.stats:not(.iwp-native-stats)';
+      const stats = [...all(selector, actions), ...all(selector, originalParent)]
+        .find(node => $('.stats__number', node) && $('.fa-heart', node) && $('.fa-eye', node));
+      if (stats) {
+        for (const [oldStats, oldAnchor] of ctx.nativeStats) {
+          oldStats.remove();
+          oldAnchor.remove();
+          ctx.nativeStats.delete(oldStats);
+        }
         const anchor = document.createComment('iwara-plus stats position');
         stats.before(anchor);
         ctx.nativeStats.set(stats, anchor);
@@ -1185,6 +1307,10 @@
     if (actions && ctx.data.parentNode !== actions) actions.append(ctx.data);
     const number = $('.iwp-native-stats .stats__number', ctx.data);
     if (number && ctx.quality.className !== number.className) ctx.quality.className = number.className;
+  }
+  function enhance(ctx) {
+    refreshNames(ctx);
+    syncNativeActions(ctx);
     const video = $('video', ctx.player);
     if (ctx.video !== video) {
       if (video) attachVideo(ctx, video);
@@ -1197,6 +1323,7 @@
       updateWebProgress(ctx);
     }
     const bar = $('.vjs-control-bar', ctx.player);
+    syncVolumeDisplay(video, bar);
     if (ctx.playlist) playlistControls(ctx, bar);
     if (bar && !ctx.control?.isConnected) {
       ctx.control = element('button', '', { type: 'button', class: 'vjs-control vjs-button iwp-theatre-toggle', title: settings.theatre ? '退出影院模式' : '进入影院模式', 'aria-label': '切换影院模式', 'aria-pressed': String(settings.theatre) });
@@ -1246,7 +1373,7 @@
       if (anchor !== ctx.autoplayControl &&
           (ctx.autoplayControl.parentNode !== bar || ctx.autoplayControl.nextElementSibling !== anchor))
         bar.insertBefore(ctx.autoplayControl, anchor);
-      if (!ctx.webFullscreen && webPlaylist?.id === ctx.playlist) setWebFullscreen(ctx, true);
+      if (!ctx.webFullscreen && webLayout) setWebFullscreen(ctx, true);
       syncWebProgressColors(ctx, bar);
     }
     ctx.updateControls();
@@ -1265,13 +1392,16 @@
     old.quality.remove();
     restore(old);
     for (const [stats, anchor] of old.nativeStats) {
-      if (anchor.parentNode && stats.isConnected) anchor.after(stats);
+      if (anchor.parentNode && stats.isConnected && !$('.stats:not(.iwp-native-stats)', anchor.parentNode)) anchor.after(stats);
+      else stats.remove();
       stats.classList.remove('iwp-native-stats');
       anchor.remove();
     }
     old.data.remove();
+    const { replacement } = nativeActionPlacement(old);
     for (const [actions, anchor] of old.nativeActions) {
-      if (anchor.parentNode && actions.isConnected) anchor.after(actions);
+      if (anchor.parentNode && actions.isConnected && !replacement) anchor.after(actions);
+      else actions.remove();
       actions.classList.remove('iwp-native-actions');
       anchor.remove();
     }
@@ -1281,17 +1411,11 @@
     old.webControl?.remove();
     old.webProgress?.remove();
     old.autoplayControl?.remove();
-    old.queueNav?.remove();
-    old.clearQueueList?.();
-    old.edgeObserver?.disconnect();
-    clearFullscreenList(old);
-    old.queueToggle?.remove();
-    old.orderButton?.remove();
-    old.queueStatus?.remove();
-    old.queuePosition?.remove();
+    disposePlaylist(old);
   }
   function bindFullscreenControls(ctx) {
     let awakeBar, awakeHost, ownsPopover = false;
+    let wasNativeFullscreen = ctx.player.contains(document.fullscreenElement);
     const reset = () => {
       if (ownsPopover) {
         awakeBar.removeAttribute('popover');
@@ -1367,7 +1491,19 @@
     ctx.player.addEventListener('focusout', schedule, options);
     for (const type of ['playing', 'play', 'pause', 'ended', 'emptied'])
       ctx.player.addEventListener(type, ctx.updateControls, options);
-    document.addEventListener('fullscreenchange', ctx.updateControls, options);
+    document.addEventListener('fullscreenchange', () => {
+      const host = document.fullscreenElement;
+      const nativeFullscreen = Boolean(host && ctx.player.contains(host));
+      if (nativeFullscreen !== wasNativeFullscreen && (!host || nativeFullscreen)) {
+        const focused = document.activeElement;
+        if (focused === document.body ||
+            (ctx.player.contains(focused) && focused.closest('.vjs-fullscreen-control'))) {
+          focusPlayback(ctx.video);
+        }
+      }
+      wasNativeFullscreen = nativeFullscreen;
+      ctx.updateControls();
+    }, options);
     ctx.player.addEventListener('toggle', event => {
       if (event.target === awakeBar && event.newState === 'closed') ctx.updateControls();
     }, options);
@@ -1384,9 +1520,12 @@
       if (target !== document.activeElement || target.isContentEditable ||
           !target.matches('.video-js, video')) return;
       const key = event.key.toLowerCase();
-      if (key === 't') {
+      if (key === 't' && !ctx.webFullscreen && !document.fullscreenElement) {
         event.preventDefault();
         toggle(ctx);
+      } else if (key === 'g' && ctx.webControl?.isConnected && !document.fullscreenElement) {
+        event.preventDefault();
+        setWebFullscreen(ctx, !ctx.webFullscreen);
       } else if (key === 'i') {
         const pip = $('.vjs-picture-in-picture-control', player);
         if (pip && !pip.disabled) {
@@ -1438,16 +1577,16 @@
     };
     button(ctx, '复制名字', () => report(ctx, '已复制：{name}', copy()));
     button(ctx, '下载原画', () => {
-      const link = downloadLink();
+      const link = downloadLink(ctx);
       if (!link) throw new Error('未找到 Source 下载链接，请先展开网站下载菜单后重试');
       link.click(); report(ctx, '已请求下载原画（文件保存由浏览器处理）');
     });
     button(ctx, '复制＋喜欢＋关注＋下载', () => {
-      const link = downloadLink();
+      const link = downloadLink(ctx);
       if (!link) throw new Error('未找到 Source 下载链接，请先展开网站下载菜单后重试');
       const name = copy();
-      const liked = positiveButton($('.page-video__actions'), 'like');
-      const followed = positiveButton($('.page-video__byline__actions'), 'follow');
+      const liked = positiveButton($('.page-video__actions', ctx.toolbar), 'like');
+      const followed = positiveButton($('.page-video__byline__actions', ctx.details), 'follow');
       liked?.click(); followed?.click(); link.click();
       report(ctx, '已复制：{name}；已请求下载；喜欢/关注仅对可识别的未选中按钮发出操作，请以网站结果为准', name);
     });
@@ -1499,7 +1638,18 @@
     const player = $('.page-video__player');
     const details = $('.page-video__details');
     const playlist = new URLSearchParams(location.search).get('playlist');
-    if (!id || webPlaylist?.id !== playlist) webPlaylist = null;
+    if (webResume) {
+      if (performance.getEntriesByType('navigation')[0]?.type !== 'reload' &&
+          id && playlist && webResume.video === id && webResume.playlist === playlist &&
+          webResume.expires > Date.now() && Number.isFinite(webResume.scroll?.left) && Number.isFinite(webResume.scroll?.top)) {
+        webLayout = { video: id, playlist, scroll: webResume.scroll };
+      }
+      webResume = null;
+    }
+    if (webLayout && (!id || webLayout.playlist !== playlist || (!playlist && webLayout.video !== id))) webLayout = null;
+    if (current && current.id !== id) {
+      try { sessionStorage.removeItem(webResumeKey); } catch {}
+    }
     if (current && (current.id !== id || current.playlist !== playlist || current.details !== details || !current.player.isConnected || !current.toolbar.isConnected || (player && player !== current.player))) dispose();
     const video = player && $('video', player);
     if (id && video && (startupVideo !== video || (video.autoplay && blockStartup))) {
@@ -1526,7 +1676,7 @@
     suspended = true;
     cancelSurfaceClick();
     playbackId = null;
-    webPlaylist = null;
+    webLayout = null;
     observer.disconnect();
     clearInterval(routeTimer);
     dispose();

@@ -27,6 +27,106 @@ body.menu-open .content{padding-left:260px}.container-fluid{display:flex;width:1
 <div class="stats"><div class="stats__number"><i class="fa-heart"></i>428</div><div class="stats__number"><i class="fa-eye"></i>6,744</div></div></div></div>
 <aside class="col-md-3 page-video__sidebar">原始侧栏</aside></div></div></section></body></html>`;
 
+test('a footer outside the details wrapper keeps native buttons above the disclosure', async () => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1131, height: 1000 } });
+    const html = fixture
+      .replace('<div class="page-video__details">', '<section><div class="page-video__details">')
+      .replace('<div class="page-video__actions">', '</div></section><footer class="page-video__bottom"><div class="page-video__actions">')
+      .replace('</div></div>\n<aside', '</footer></div>\n<aside')
+      .replace('<button class="button">下载</button>', '');
+    await page.addInitScript({ content: script });
+    await page.route('**/*', route => new URL(route.request().url()).hostname === 'api.iwara.tv'
+      ? route.fulfill({ json: {} })
+      : route.fulfill({ contentType: 'text/html; charset=utf-8', body: html }));
+    await page.goto('https://www.iwara.tv/video/footer-layout');
+    const actions = page.locator('#iwp-toolbar .page-video__actions');
+    await actions.waitFor();
+    assert.deepEqual(await actions.locator(':scope > button').allTextContents(), ['赞', '添加到', '分享']);
+    await page.evaluate(() => {
+      const footer = document.querySelector('.page-video__bottom');
+      const replacement = document.querySelector('.iwp-native-actions').cloneNode(true);
+      replacement.classList.remove('iwp-native-actions');
+      replacement.querySelector('#iwp-video-data').remove();
+      const share = replacement.lastElementChild;
+      const download = document.createElement('button');
+      download.className = 'button';
+      download.textContent = '下载';
+      share.before(download);
+      const stats = document.querySelector('.iwp-native-stats').cloneNode(true);
+      stats.classList.remove('iwp-native-stats');
+      replacement.append(stats);
+      footer.replaceChildren(replacement);
+    });
+    await actions.getByRole('button', { name: '下载' }).waitFor();
+    assert.deepEqual(await actions.locator(':scope > button').allTextContents(), ['赞', '添加到', '下载', '分享']);
+    assert.equal(await page.locator('.page-video__actions').count(), 1);
+    assert.equal(await page.locator('.page-video__bottom .page-video__actions').count(), 0);
+    const positions = await page.evaluate(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const arrow = rect('#iwp-expand');
+      const divider = rect('#iwp-collapse-row');
+      return [
+        rect('.iwp-native-actions').bottom <= divider.top,
+        rect('.iwp-native-actions > button:last-of-type').right < rect('#iwp-quality').left,
+        rect('#iwp-quality').right < rect('.iwp-native-stats').left,
+        arrow.x + arrow.width / 2 === divider.x + divider.width / 2,
+      ];
+    });
+    assert.deepEqual(positions, [true, true, true, true]);
+  } finally { await browser.close(); }
+});
+
+test('volume slider reflects the initial media volume and resyncs after mute or remount', async () => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  try {
+    const page = await browser.newPage();
+    const sliderMarkup = '<div class="vjs-volume-bar vjs-slider-horizontal" role="slider" aria-valuenow="100" aria-valuetext="100%"><div class="vjs-volume-level" style="width:100%"></div></div>';
+    const html = fixture.replace('<div class="vjs-control-bar">', '<div class="vjs-control-bar">' + sliderMarkup);
+    await page.route('**/*', route => new URL(route.request().url()).hostname === 'api.iwara.tv'
+      ? route.fulfill({ json: {} })
+      : route.fulfill({ contentType: 'text/html', body: html }));
+    await page.goto('https://www.iwara.tv/video/volume');
+    const media = page.locator('video');
+    await media.evaluate(video => {
+      video.volume = .375;
+      return new Promise(resolve => video.addEventListener('volumechange', resolve, { once: true }));
+    });
+    await page.addScriptTag({ content: script });
+    const slider = page.locator('.vjs-volume-bar');
+    const expectVolume = async (value, fill, dimension = 'width') => {
+      await page.waitForFunction(({ value, fill, dimension }) => {
+        const slider = document.querySelector('.vjs-volume-bar');
+        return slider.getAttribute('aria-valuenow') === value &&
+          slider.getAttribute('aria-valuetext') === value + '%' &&
+          slider.querySelector('.vjs-volume-level').style[dimension] === fill;
+      }, { value, fill, dimension });
+    };
+    await expectVolume('38', '37.5%');
+    await media.evaluate(video => { video.muted = true; });
+    await expectVolume('0', '0%');
+    assert.equal(await media.evaluate(video => video.volume), .375);
+    await media.evaluate(video => { video.muted = false; video.volume = .64; });
+    await expectVolume('64', '64%');
+    await slider.evaluate(node => node.classList.replace('vjs-slider-horizontal', 'vjs-slider-vertical'));
+    await expectVolume('64', '64%', 'height');
+    assert.equal(await slider.locator('.vjs-volume-level').evaluate(node => node.style.width), '');
+    await slider.evaluate(node => node.classList.replace('vjs-slider-vertical', 'vjs-slider-horizontal'));
+    await expectVolume('64', '64%');
+    assert.equal(await slider.locator('.vjs-volume-level').evaluate(node => node.style.height), '');
+    await slider.evaluate((node, markup) => { node.outerHTML = markup; },
+      sliderMarkup.replace('vjs-slider-horizontal', 'vjs-slider-vertical').replace('width:', 'height:'));
+    await expectVolume('64', '64%', 'height');
+    await media.evaluate(video => {
+      const replacement = video.cloneNode();
+      replacement.volume = .12;
+      video.replaceWith(replacement);
+    });
+    await expectVolume('12', '12%', 'height');
+  } finally { await browser.close(); }
+});
+
 test('web fullscreen fills the viewport, shows themed playback and cache, and yields to native fullscreen', async () => {
   const browser = await chromium.launch({ channel: 'chrome' });
   try {
@@ -84,6 +184,8 @@ test('web fullscreen fills the viewport, shows themed playback and cache, and yi
     assert.equal(await web.locator('.iwp-mode-enter').isVisible(), false);
     assert.equal(await web.locator('.iwp-mode-exit').isVisible(), true);
     assert.equal(await web.getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press('t');
+    assert.equal(await theatre.getAttribute('aria-pressed'), 'true');
     await page.setViewportSize({ width: 640, height: 480 });
     assert.deepEqual(await page.locator('.video-js').boundingBox(), { x: 0, y: 0, width: 640, height: 480 });
     await page.mouse.move(100, 100);
@@ -107,16 +209,36 @@ test('web fullscreen fills the viewport, shows themed playback and cache, and yi
     await page.evaluate(() => window.setPlayback(false));
     await page.locator('.vjs-fullscreen-control').click();
     await page.waitForFunction(() => document.fullscreenElement);
+    await page.waitForFunction(() => document.activeElement === document.querySelector('.video-js'));
+    await page.locator('.video-js').press('g');
+    assert.equal(await web.getAttribute('aria-pressed'), 'true', 'G leaves web fullscreen state alone during native fullscreen');
     assert.equal(await web.isVisible(), false);
     assert.equal(await theatre.isVisible(), false);
+    await page.locator('.vjs-fullscreen-control').focus();
     await page.evaluate(() => document.exitFullscreen());
     await web.waitFor();
+    await page.waitForFunction(() => document.activeElement === document.querySelector('.video-js'));
     assert.equal(await web.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('video').evaluate(video => video.currentTime), 75);
     await page.keyboard.press('Escape');
     assert.equal(await web.getAttribute('aria-pressed'), 'false');
     assert.equal(await theatre.isVisible(), true);
     assert.equal(await page.evaluate(() => window.scrollY), 20);
     await web.click();
+    await page.evaluate(() => {
+      const details = document.querySelector('.page-video__details');
+      details.replaceWith(details.cloneNode(true));
+    });
+    await page.waitForFunction(() => document.querySelector('.iwp-web-fullscreen-toggle')?.getAttribute('aria-pressed') === 'true');
+    await page.evaluate(() => {
+      const player = document.querySelector('.page-video__player');
+      const replacement = player.cloneNode(true);
+      replacement.classList.remove('iwp-web-fullscreen', 'iwp-theatre');
+      replacement.querySelectorAll('.iwp-theatre-toggle, .iwp-web-fullscreen-toggle, .iwp-autoplay, .iwp-web-progress')
+        .forEach(control => control.remove());
+      player.replaceWith(replacement);
+    });
+    await page.waitForFunction(() => document.querySelector('.iwp-web-fullscreen-toggle')?.getAttribute('aria-pressed') === 'true');
     await page.evaluate(() => {
       history.pushState(null, '', '/video/next');
       dispatchEvent(new PopStateEvent('popstate'));
@@ -202,6 +324,14 @@ test('Iwara AI loads metadata and keeps the playlist in web fullscreen when swit
     await page.keyboard.press('Escape');
     assert.equal(await web.getAttribute('aria-pressed'), 'false');
     assert.equal(await sidebar.isVisible(), true);
+    await web.click();
+    const previous = page.locator('.iwp-queue-nav a:first-child[href]');
+    await previous.click();
+    await page.waitForURL('https://www.iwara.ai/video/one?playlist=list');
+    await page.waitForFunction(() => document.querySelector('.iwp-web-fullscreen-toggle')?.getAttribute('aria-pressed') === 'true');
+    await page.reload();
+    await web.waitFor();
+    assert.equal(await web.getAttribute('aria-pressed'), 'false');
   } finally { await browser.close(); }
 });
 
@@ -889,8 +1019,8 @@ test('browser: buffered single clicks, fullscreen double clicks and saved autopl
     const theatre = page.locator('.iwp-theatre-toggle');
     const before = await theatre.getAttribute('aria-pressed');
     await page.keyboard.press('t');
-    assert.notEqual(await theatre.getAttribute('aria-pressed'), before);
-    await page.keyboard.press('t');
+    assert.equal(await theatre.getAttribute('aria-pressed'), before);
+    assert.ok(await page.evaluate(() => document.fullscreenElement));
     await page.keyboard.press('Shift+t');
     await page.locator('.vjs-progress-control').press('t');
     assert.equal(await theatre.getAttribute('aria-pressed'), before);
@@ -984,6 +1114,14 @@ test('browser: the site alone defines the player shortcuts and their focus scope
       await control.click();
       await checkShortcut();
     }
+    assert.equal(await web.getAttribute('aria-keyshortcuts'), 'G');
+    await page.keyboard.press('Shift+g');
+    assert.equal(await web.getAttribute('aria-pressed'), 'false');
+    for (const pressed of ['true', 'false']) {
+      await page.keyboard.press('g');
+      assert.equal(await web.getAttribute('aria-pressed'), pressed);
+      await checkShortcut();
+    }
     await web.press('Enter');
     assert.equal(await web.getAttribute('aria-pressed'), 'true');
     await checkShortcut();
@@ -991,10 +1129,13 @@ test('browser: the site alone defines the player shortcuts and their focus scope
     assert.equal(await web.getAttribute('aria-pressed'), 'false');
     await checkShortcut();
     await page.locator('textarea').fill('kmf');
+    await page.keyboard.press('End');
+    await page.keyboard.press('g');
+    assert.equal(await web.getAttribute('aria-pressed'), 'false');
     await web.evaluate(node => node.click());
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('textarea').evaluate(node => document.activeElement === node), true);
-    assert.equal(await page.locator('textarea').inputValue(), 'kmf');
+    assert.equal(await page.locator('textarea').inputValue(), 'kmfg');
   } finally { await browser.close(); }
 });
 
@@ -1063,9 +1204,9 @@ test('browser: menu widths, reversible roll animation, and light/dark themes', a
     await page.waitForTimeout(160);
     const during = await dimensions();
     assert.equal(await page.locator('#iwp-expand svg').evaluate(node => getComputedStyle(node).transform), 'matrix(1, 0, 0, 1, 0, 0)');
-    await page.waitForTimeout(480);
+    await page.waitForFunction(() =>
+      getComputedStyle(document.querySelector('#iwp-expand svg')).transform === 'matrix(1, 0, 0, -1, 0, 0)');
     const expanded = await dimensions();
-    assert.equal(await page.locator('#iwp-expand svg').evaluate(node => getComputedStyle(node).transform), 'matrix(1, 0, 0, -1, 0, 0)');
     assert.ok(during.reveal.height > 0 && during.reveal.height < expanded.reveal.height);
     assert.ok(expanded.arrow.x === before.arrow.x && expanded.arrow.bottom > before.arrow.bottom);
     assert.ok(expanded.arrow.bottom > expanded.reveal.bottom);
